@@ -1,0 +1,17 @@
+[Unit]
+Description=FreeLSS laser scanner
+Documentation=https://github.com/hairu/freelss
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/freelss
+Restart=on-failure
+RestartSec=3
+# Root is required for port 80, network shares, WiFi configuration and reboot/shutdown
+User=root
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
