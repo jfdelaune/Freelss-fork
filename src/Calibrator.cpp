@@ -69,7 +69,9 @@ void Calibrator::calculateLaserPlane(Plane& outPlane, PixelLocation& outTop, Pix
 	Camera * camera = Camera::getInstance();
 	int maxNumLocations = camera->getImageHeight();
 	int numLocations = 0;
-	const double acquisitionDelay = 1.0;
+	// The camera only returns frames captured after the request, so this delay
+	// only has to cover the laser switching time and the auto exposure.
+	const double acquisitionDelay = 0.3;
 	std::vector<PixelLocation> pixelLocations(maxNumLocations);
 
 	// Turn the lasers off and take a picture
@@ -130,12 +132,14 @@ void Calibrator::calculateLaserPlane(Plane& outPlane, PixelLocation& outTop, Pix
 	// Determine which pixels came from the object sitting on the XY plane as opposed to the background
 	int idx1 = -1;
 	int idx2 = -1;
-	int maxPixelsFromCenter = 100;  // Don't use pixels that are further than this from the center of the image
+	// These limits were tuned for the 2592x1944 camera v1 images, scale them to the current resolution
+	real resolutionScale = camera->getImageHeight() / 1944.0f;
+	int maxPixelsFromCenter = (int)(100 * resolutionScale);  // Don't use pixels that are further than this from the center of the image
 	real centerOfImage = camera->getImageWidth() * 0.5;
 	real xStart = centerOfImage - (maxPixelsFromCenter * 0.5);
 	real xEnd = centerOfImage + (maxPixelsFromCenter * 0.5);
 	real yStart = 0;
-	real yEnd = 1700; // Don't consider the bottom of the image because the table is down there
+	real yEnd = 1700 * resolutionScale; // Don't consider the bottom of the image because the table is down there
 
 	for (int iLoc = 1; iLoc < numLocations - 1; iLoc++)
 	{

@@ -19,7 +19,8 @@ startup: install
 	-rm -f /etc/init.d/freelss
 	-update-rc.d freelss remove 2>/dev/null
 	systemctl daemon-reload
-	systemctl enable --now freelss
+	systemctl enable freelss
+	systemctl restart freelss
 	@echo "FreeLSS is running: http://$$(hostname).local/"
 
 uninstall:

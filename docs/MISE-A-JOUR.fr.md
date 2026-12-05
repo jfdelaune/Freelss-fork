@@ -39,6 +39,26 @@ Câblage par défaut : mêmes broches physiques qu'avant (laser droit GPIO24 / b
 * Refaire la **calibration auto** (page *Caméra*), surtout en cas de changement de module caméra.
 * Caméra HQ, Global Shutter ou objectif tiers : renseigner la focale dans *Matériel → Caméra → Forcer la focale*.
 
+## Calibration : méthode qui fonctionne
+
+1. **Matériel → Unité de longueur → Millimètres** et enregistrer *avant* de saisir les distances
+   (l'unité par défaut est le pouce : 265 saisi en pouces = 6,7 m, et le scan est vide).
+2. **Matériel → Orientation de l'image** : test de la main posée côté droit du plateau
+   (vu de derrière la caméra), elle doit apparaître à droite de l'image.
+3. Saisir les mesures réelles :
+   - hauteur caméra (Y) : du plateau au centre de l'objectif ;
+   - distance caméra (Z) : de l'axe du plateau à l'avant de l'objectif ;
+   - laser droit X / laser gauche X (négatif) : écart horizontal avec l'objectif.
+4. **Ne pas lancer « Calibration auto » si les deux lignes laser se confondent sur l'axe**
+   (image de débogage n° 5) : le point de croisement est alors indéterminé et elle calcule
+   des distances fausses (objets 2 à 3 fois trop étroits). Elle écrase les valeurs saisies.
+5. « Corriger l'alignement des lasers » en pleine résolution (profil photo 3280 × 2464).
+6. Contrôler avec un objet connu (mug, canette) : si le diamètre est trop petit, Z est
+   sous-estimé ou les X des lasers surestimés ; s'il est trop grand, l'inverse.
+
+Profils conseillés (caméra v2) : *Calibration* = photo 3280 × 2464,
+*Scan* = vidéo 1640 × 1232. La calibration est en mm, valable pour toutes les résolutions.
+
 ## Fonctions retirées
 
 * Mise à jour en ligne (le serveur murobo.com n'existe plus).
@@ -46,7 +66,7 @@ Câblage par défaut : mêmes broches physiques qu'avant (laser droit GPIO24 / b
 * Réglages mémoire GPU et LED caméra (inutiles avec libcamera).
 * Mode rafale des photos (spécifique à MMAL).
 
-## Non testé sur matériel réel
+## État
 
-Le code a été compilé et l'interface testée avec une caméra simulée. Les points à vérifier en premier sur le scanner :
-la capture libcamera (couleurs : option *Inverser rouge et bleu* si besoin), le sens de rotation du plateau (*Niveau direction*), et la détection des lasers.
+Testé sur Raspberry Pi avec caméra v2 (IMX219) sous Raspberry Pi OS récent (libcamera 0.8) :
+compilation, capture, lasers, plateau, images de débogage et scan d'un mug.

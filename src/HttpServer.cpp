@@ -44,6 +44,9 @@
 #include "WebAssets.h"
 
 #include <openssl/evp.h>
+#include <thread>
+#include <atomic>
+#include <functional>
 
 #define POSTBUFFERSIZE 4096
 #define MAX_PIN 27
@@ -1001,6 +1004,48 @@ static MhdResult GetRenderImage(RequestInfo * reqInfo)
 	return ret;
 }
 
+/** Reduces the image size by an integer factor (box filter). Used for the live preview. */
+static Image * DownscaleImage(Image& src, unsigned maxWidth)
+{
+	unsigned factor = (src.getWidth() + maxWidth - 1) / maxWidth;
+	if (factor <= 1)
+	{
+		return NULL;
+	}
+
+	unsigned comps = src.getNumComponents();
+	unsigned dstW = src.getWidth() / factor;
+	unsigned dstH = src.getHeight() / factor;
+	Image * dst = new Image(dstW, dstH, comps);
+
+	const unsigned char * in = src.getPixels();
+	unsigned char * out = dst->getPixels();
+	unsigned srcStride = src.getWidth() * comps;
+	unsigned area = factor * factor;
+
+	for (unsigned y = 0; y < dstH; y++)
+	{
+		for (unsigned x = 0; x < dstW; x++)
+		{
+			for (unsigned c = 0; c < comps; c++)
+			{
+				unsigned sum = 0;
+				for (unsigned dy = 0; dy < factor; dy++)
+				{
+					const unsigned char * row = in + (y * factor + dy) * srcStride + (x * factor) * comps + c;
+					for (unsigned dx = 0; dx < factor; dx++)
+					{
+						sum += row[dx * comps];
+					}
+				}
+				out[(y * dstW + x) * comps + c] = (unsigned char)(sum / area);
+			}
+		}
+	}
+
+	return dst;
+}
+
 static MhdResult GetCameraImage(RequestInfo * reqInfo, bool addLines)
 {
 	// Get the image from the camera
@@ -1018,18 +1063,24 @@ static MhdResult GetCameraImage(RequestInfo * reqInfo, bool addLines)
 			throw Exception("NULL image in Camera::acquireJpeg");
 		}
 
-		imageSize = image->getPixelBufferSize();
+		// The live preview does not need the full resolution (8-12 MP images are slow to encode and transfer)
+		bool fullSize = reqInfo->arguments["full"] == "1";
+		Image * preview = fullSize ? NULL : DownscaleImage(* image, 1640);
+		Image * output = preview != NULL ? preview : image;
+
+		imageSize = output->getPixelBufferSize();
 		imageData = reinterpret_cast<unsigned char *>(malloc(imageSize));
 
 		// Add the calibration lines
 		if (addLines)
 		{
-			Calibrator::addCalibrationLines(image);
+			Calibrator::addCalibrationLines(output);
 		}
 
 		// Convert the image to a JPEG
-		Image::convertToJpeg(* image, imageData, &imageSize);
+		Image::convertToJpeg(* output, imageData, &imageSize);
 
+		delete preview;
 		camera->releaseImage(image);
 	}
 	catch (...)
@@ -1256,6 +1307,123 @@ static void WritePhotoSequence(RequestInfo * reqInfo)
 
 
 //
+// Background jobs: long hardware operations (calibration, debug images) run in a
+// thread so that the HTTP request returns immediately and the browser polls /api/status.
+//
+
+struct BackgroundJob
+{
+	std::thread thread;
+	std::atomic<bool> running;
+	std::mutex mutex;
+	int id;
+	std::string name;
+	bool ok;
+	std::string message;
+	std::vector<std::string> images;
+
+	BackgroundJob() : running(false), id(0), ok(true) { }
+};
+
+static BackgroundJob s_job;
+
+typedef std::function<bool (std::string& message, std::vector<std::string>& images)> JobFunction;
+
+static int StartJob(const std::string& name, JobFunction function)
+{
+	if (s_job.running)
+	{
+		throw Exception("Another operation is in progress.");
+	}
+
+	if (s_job.thread.joinable())
+	{
+		s_job.thread.join();
+	}
+
+	int id;
+	{
+		std::lock_guard<std::mutex> lock(s_job.mutex);
+		id = ++s_job.id;
+		s_job.name = name;
+		s_job.ok = true;
+		s_job.message.clear();
+		s_job.images.clear();
+	}
+
+	s_job.running = true;
+	s_job.thread = std::thread([function]() {
+		bool ok = false;
+		std::string message;
+		std::vector<std::string> images;
+
+		try
+		{
+			ok = function(message, images);
+		}
+		catch (Exception& ex)
+		{
+			message = ex;
+		}
+		catch (std::exception& ex)
+		{
+			message = ex.what();
+		}
+		catch (...)
+		{
+			message = "Unknown error";
+		}
+
+		if (!ok)
+		{
+			ErrorLog << "Operation failed: " << message << Logger::ENDL;
+		}
+
+		std::lock_guard<std::mutex> lock(s_job.mutex);
+		s_job.ok = ok;
+		s_job.message = message;
+		s_job.images = images;
+		s_job.running = false;
+	});
+
+	return id;
+}
+
+static void JoinJob()
+{
+	if (s_job.thread.joinable())
+	{
+		s_job.thread.join();
+	}
+}
+
+static Json EncodeJob()
+{
+	std::lock_guard<std::mutex> lock(s_job.mutex);
+	Json job = Json::object();
+	job.add("id", s_job.id);
+	job.add("name", s_job.name);
+	job.add("running", (bool) s_job.running);
+	job.add("ok", s_job.ok);
+	job.add("message", s_job.message);
+	Json images = Json::array();
+	for (size_t i = 0; i < s_job.images.size(); i++)
+	{
+		images.push(s_job.images[i]);
+	}
+	job.add("images", images);
+	return job;
+}
+
+static MhdResult SendJobStarted(MHD_Connection * conn, int id)
+{
+	Json json = Json::object();
+	json.add("ok", true);
+	json.add("job", id);
+	return SendJson(conn, json);
+}
+
+//
 // JSON encoders
 //
 
@@ -1317,6 +1485,7 @@ static Json EncodeStatus(HttpServer * server)
 	json.add("version", FREELSS_VERSION_NAME);
 
 	bool running = scanner->isRunning();
+	bool jobRunning = s_job.running;
 	Json scan = Json::object();
 	scan.add("running", running);
 	if (running)
@@ -1333,8 +1502,10 @@ static Json EncodeStatus(HttpServer * server)
 	json.add("freeSpaceMb", freeSpaceMb);
 	json.add("lowDiskSpace", freeSpaceMb < WebContent::LOW_DISK_SPACE_MB);
 
+	json.add("job", EncodeJob());
+
 	Json hardware = Json::object();
-	if (!running)
+	if (!running && !jobRunning)
 	{
 		Camera * camera = Camera::getInstance();
 		hardware.add("camera", camera->getName());
@@ -1864,13 +2035,17 @@ static MhdResult ProcessApi(RequestInfo * reqInfo, const std::string& path)
 	}
 	else if (path == "/api/calibrate/auto" && IsPost(reqInfo))
 	{
-		std::string message = AutoCalibrate(reqInfo);
-		return SendResult(conn, message.find("!!!") == std::string::npos, message);
+		return SendJobStarted(conn, StartJob("calibrate", [](std::string& message, std::vector<std::string>&) {
+			message = AutoCalibrate(NULL);
+			return message.find("!!!") == std::string::npos;
+		}));
 	}
 	else if (path == "/api/calibrate/lasers" && IsPost(reqInfo))
 	{
-		std::string message = AutocorrectLaserMisalignment(reqInfo);
-		return SendResult(conn, message.find("Successfully") == 0, message);
+		return SendJobStarted(conn, StartJob("lasers", [](std::string& message, std::vector<std::string>&) {
+			message = AutocorrectLaserMisalignment(NULL);
+			return message.find("Successfully") == 0;
+		}));
 	}
 	else if (path == "/api/light" && IsPost(reqInfo))
 	{
@@ -1889,20 +2064,19 @@ static MhdResult ProcessApi(RequestInfo * reqInfo, const std::string& path)
 	}
 	else if (path == "/api/debug" && IsPost(reqInfo))
 	{
-		server->getScanner()->setTask(Scanner::GENERATE_DEBUG);
-		Preset& preset = PresetManager::get()->getActivePreset();
-		server->getScanner()->generateDebugInfo(preset.laserSide);
+		Scanner * scanner = server->getScanner();
+		return SendJobStarted(conn, StartJob("debug", [scanner](std::string& message, std::vector<std::string>& images) {
+			scanner->setTask(Scanner::GENERATE_DEBUG);
+			Preset& preset = PresetManager::get()->getActivePreset();
+			scanner->generateDebugInfo(preset.laserSide);
 
-		Json json = Json::object();
-		json.add("ok", true);
-		json.add("message", "Debug images generated.");
-		Json images = Json::array();
-		for (int i = 1; i <= 5; i++)
-		{
-			images.push("/dbg/" + ToString(i) + ".png");
-		}
-		json.add("images", images);
-		return SendJson(conn, json);
+			message = "Debug images generated.";
+			for (int i = 1; i <= 5; i++)
+			{
+				images.push_back("/dbg/" + ToString(i) + ".png");
+			}
+			return true;
+		}));
 	}
 
 	//
@@ -2018,6 +2192,11 @@ static MhdResult ProcessPageRequest(RequestInfo * reqInfo)
 			return BuildError(reqInfo->connection, "The scanner is busy. Stop the scan first.", MHD_HTTP_CONFLICT);
 		}
 
+		if (s_job.running)
+		{
+			return BuildError(reqInfo->connection, "Please wait, an operation is in progress.", MHD_HTTP_CONFLICT);
+		}
+
 		return ProcessApi(reqInfo, url);
 	}
 
@@ -2035,7 +2214,7 @@ static MhdResult ProcessPageRequest(RequestInfo * reqInfo)
 		return RetrieveFile(reqInfo, url);
 	}
 
-	if (running)
+	if (running || s_job.running)
 	{
 		return BuildError(reqInfo->connection, "The scanner is busy.", MHD_HTTP_CONFLICT);
 	}
@@ -2209,6 +2388,7 @@ HttpServer::HttpServer() :
 HttpServer::~HttpServer()
 {
 	stop();
+	JoinJob();
 
 	if (m_scanner != NULL && m_scanner->isRunning())
 	{

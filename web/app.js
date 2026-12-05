@@ -11,7 +11,7 @@ const I18N = {
 		'common.cancel': 'Cancel', 'common.confirm': 'Confirm', 'common.save': 'Save', 'common.refresh': 'Refresh',
 		'common.delete': 'Delete', 'common.download': 'Download', 'common.back': 'Back', 'common.on': 'On', 'common.off': 'Off',
 		'common.loading': 'Loading…', 'common.error': 'Error', 'common.none': 'None',
-		'status.idle': 'Ready', 'status.offline': 'Offline', 'status.scanning': 'Scanning {p}%', 'status.photos': 'Photos {p}%', 'status.debug': 'Debug',
+		'status.idle': 'Ready', 'status.offline': 'Offline', 'status.scanning': 'Scanning {p}%', 'status.photos': 'Photos {p}%', 'status.debug': 'Debug', 'status.working': 'Working…',
 		'banner.disk': 'Low disk space: {mb} MB free. Delete old scans to make room.',
 		'banner.mock': 'No camera detected — a simulated camera is used. Check the ribbon cable and run "rpicam-hello --list-cameras".',
 
@@ -74,7 +74,7 @@ const I18N = {
 		'common.cancel': 'Annuler', 'common.confirm': 'Confirmer', 'common.save': 'Enregistrer', 'common.refresh': 'Actualiser',
 		'common.delete': 'Supprimer', 'common.download': 'Télécharger', 'common.back': 'Retour', 'common.on': 'Allumé', 'common.off': 'Éteint',
 		'common.loading': 'Chargement…', 'common.error': 'Erreur', 'common.none': 'Aucun',
-		'status.idle': 'Prêt', 'status.offline': 'Hors ligne', 'status.scanning': 'Scan {p} %', 'status.photos': 'Photos {p} %', 'status.debug': 'Débogage',
+		'status.idle': 'Prêt', 'status.offline': 'Hors ligne', 'status.scanning': 'Scan {p} %', 'status.photos': 'Photos {p} %', 'status.debug': 'Débogage', 'status.working': 'En cours…',
 		'banner.disk': 'Espace disque faible : {mb} Mo libres. Supprimez d’anciens scans.',
 		'banner.mock': 'Aucune caméra détectée — une caméra simulée est utilisée. Vérifiez la nappe et lancez « rpicam-hello --list-cameras ».',
 
@@ -305,6 +305,22 @@ async function withButton(button, action, { successToast = true } = {}) {
 	}
 }
 
+/** Starts a background operation on the scanner and waits for its result */
+async function runJob(path, params = {}) {
+	const started = await apiPost(path, params);
+	const id = started.job;
+	for (;;) {
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+		let st;
+		try { st = await apiGet('/api/status'); } catch { continue; }
+		const job = st.job;
+		if (job && job.id === id && !job.running) {
+			if (!job.ok) throw new ApiError(job.message || t('common.error'));
+			return job;
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Form builder
 // ---------------------------------------------------------------------------
@@ -386,6 +402,9 @@ async function pollStatus() {
 		if (scan.running) {
 			const p = Math.floor(scan.percent || 0);
 			pill.textContent = scan.task === 'photos' ? t('status.photos', { p }) : scan.task === 'debug' ? t('status.debug') : t('status.scanning', { p });
+		} else if (status.job && status.job.running) {
+			pill.classList.add('busy');
+			pill.textContent = t('status.working');
 		} else {
 			pill.textContent = t('status.idle');
 		}
@@ -684,7 +703,7 @@ async function renderCameraPage(view) {
 
 	async function nextFrame() {
 		if (stopped) return;
-		if (paused || busyActions > 0 || document.hidden || (status && status.scan.running)) {
+		if (paused || busyActions > 0 || document.hidden || (status && (status.scan.running || status.job?.running))) {
 			$('#camInfo').textContent = status && status.scan.running ? t('camera.busy') : (paused ? t('camera.paused') : '');
 			timer = setTimeout(nextFrame, 500);
 			return;
@@ -740,10 +759,10 @@ async function renderCameraPage(view) {
 	$('#exposureSel').addEventListener('change', (e) => hw(null, () => apiPost('/api/exposure', { CAMERA_EXPOSURE_TIME: e.target.value })));
 	$('#lightRange').addEventListener('input', (e) => { $('#lightVal').textContent = e.target.value + '%'; });
 	$('#lightRange').addEventListener('change', (e) => hw(null, () => apiPost('/api/light', { intensity: e.target.value })));
-	$('#autoCal').addEventListener('click', (e) => hw(e.target, () => apiPost('/api/calibrate/auto')));
-	$('#laserCal').addEventListener('click', (e) => hw(e.target, () => apiPost('/api/calibrate/lasers')));
+	$('#autoCal').addEventListener('click', (e) => hw(e.target, () => runJob('/api/calibrate/auto')));
+	$('#laserCal').addEventListener('click', (e) => hw(e.target, () => runJob('/api/calibrate/lasers')));
 	$('#debugBtn').addEventListener('click', async (e) => {
-		const result = await hw(e.target, () => apiPost('/api/debug'));
+		const result = await hw(e.target, () => runJob('/api/debug'));
 		if (result && result.images) {
 			$('#debugCard').hidden = false;
 			$('#gallery').innerHTML = result.images.map((src) =>

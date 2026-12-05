@@ -217,43 +217,20 @@ void Scanner::prepareScan()
 	Setup * setup = Setup::get();
 	Preset& preset = PresetManager::get()->getActivePreset();
 
-	// Set the laser delay
-	switch (preset.cameraMode)
+	// Set the laser delay. It depends on the camera mode and is now derived from the
+	// actual resolution so that every camera mode (including the generic ones) is supported.
+	CameraResolution resolution = m_camera->getCameraResolution();
+	if (resolution.cameraType == CT_STILL || m_camera->getImageWidth() >= 2000)
 	{
-	case CM_STILL_8MP:
 		m_laserDelaySec = 0.36;
-		break;
-
-	case CM_STILL_5MP:
-		m_laserDelaySec = 0.36;
-		break;
-
-	case CM_VIDEO_5MP:
-		m_laserDelaySec = 0.36;
-		break;
-
-	case CM_VIDEO_HD:
+	}
+	else if (m_camera->getImageWidth() >= 1000)
+	{
 		m_laserDelaySec = 0.18;
-		break;
-
-	case CM_VIDEO_1P2MP:
-		m_laserDelaySec = 0.18;
-		break;
-
-	case CM_VIDEO_VGA:
+	}
+	else
+	{
 		m_laserDelaySec = 0.09;
-		break;
-
-	case CM_STILL_VGA:
-		m_laserDelaySec = 0.36;
-		break;
-
-	case CM_STILL_HD:
-		m_laserDelaySec = 0.36;
-		break;
-
-	default:
-		throw Exception("Unsupported Camera Mode");
 	}
 
 	// Read the laser selection

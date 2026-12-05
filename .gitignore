@@ -1,0 +1,6 @@
+src/*.o
+src/*.d
+src/*.gch
+src/freelss
+src/WebAssets.cpp
+node_modules/

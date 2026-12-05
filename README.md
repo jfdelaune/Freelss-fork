@@ -72,6 +72,16 @@ The camera must not be used by another program (`rpicam-*`, `motion`, ...) while
 * The HQ, Global Shutter and third-party lenses have no known focal length: set it in *Hardware → Camera → Override focal length*.
 * Removed features: online update (the update server no longer exists), USB-stick network configuration (Windows HTA), GPU memory and camera LED settings (not used by libcamera), still-image burst mode.
 
+## Calibration tips
+
+* Set **Hardware → Unit of length** to millimeters *before* typing the distances (the default unit is inches).
+* Use **Hardware → Image orientation** if the camera is mounted upside down.
+* Enter the measured camera height (Y), distance from the turntable axis to the lens (Z) and laser offsets (X).
+* Do not run *Auto-calibrate* when both laser lines already overlap on the center line (debug image 5): the
+  turntable center is then undefined and it computes wrong distances that overwrite the measured ones.
+* Run *Correct laser alignment* in full resolution, then check with an object of known size (a mug).
+  Too small: Z is underestimated or the laser X values are overestimated.
+
 ## Development
 
 The web interface lives in `web/` and is embedded in the executable at build time by `tools/embed_assets.py`. There is no JavaScript build step: edit the files and run `make`.
